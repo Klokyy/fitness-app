@@ -181,6 +181,13 @@ pre{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;background:
 .layer-ro{display:flex;flex-direction:column;gap:2px;padding:8px 0;border-top:1px solid var(--line)}
 .layer-ro:first-child{border-top:0}
 .notice{border:1px dashed var(--line);border-radius:10px;padding:14px;color:var(--ink-2)}
+a.vid{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:22px;margin-left:4px;border-radius:11px;background:var(--accent);color:#fff;font-size:11px;text-decoration:none;vertical-align:1px}
+.prio-mini summary{cursor:pointer;list-style:none;display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}.prio-mini summary::-webkit-details-marker{display:none}
+.prio-mini ul{margin:8px 0 0;padding:0;list-style:none;display:grid;gap:6px}.prio-mini li{font-size:14px;line-height:1.35}
+.prio-mini:not([open]) .pdx{display:none}
+.prio-mini:not([open]) ul{margin-top:6px}
+.warnbox{border:1px solid var(--crit);border-radius:10px;padding:10px 12px;display:grid;gap:8px}
+input[type=file]{font:inherit;max-width:100%}
 @media (prefers-reduced-motion:no-preference){.cell,.opt,.chip{transition:background-color .12s,border-color .12s}}
 </style>
 </head>
@@ -209,8 +216,9 @@ window.FITNESS_LOCAL=true;
   try{store=JSON.parse(localStorage.getItem(KEY)||'{}')||{};}catch(e){store={};}
   try{meta=JSON.parse(localStorage.getItem(MKEY)||'{}')||{};}catch(e){meta={};}
   ['weeks','logs','ref'].forEach(function(c){store[c]=store[c]||{};});
-  meta.sha=meta.sha||{}; meta.dirty=meta.dirty||{}; meta.seq=meta.seq||0; meta.base=meta.base||{};
-  function pushable(k){return /^(weeks|logs)\//.test(k);}
+  meta.sha=meta.sha||{}; meta.dirty=meta.dirty||{}; meta.seq=meta.seq||0; meta.base=meta.base||{}; meta.force=meta.force||{};
+  /* běžně se odesílá jen weeks/ a logs/; ref/* jen když ho zapsal import balíčku (set(..., {push:true})) */
+  function pushable(k){return /^(weeks|logs)\//.test(k)||!!meta.force[k];}
   if(!meta.inited){ /* první spuštění se synchronizací: co už je v zařízení, porovná se s GitHubem podle updatedAt */
     ['weeks','logs'].forEach(function(c){Object.keys(store[c]).forEach(function(i){meta.dirty[c+'/'+i]=++meta.seq;});});
     meta.inited=true;
@@ -268,6 +276,7 @@ window.FITNESS_LOCAL=true;
         var k=keys[n]; if(meta.sha[k]===remote[k]) continue;
         var b=await gh('GET','/git/blobs/'+remote[k]); if(b.status!==200) throw fail(b,'Načtení '+k);
         var obj=JSON.parse(dec(b.json.content)), p=k.split('/'), c=p[0], id=p[1], loc=store[c][id];
+        if(meta.dirty[k]&&loc&&meta.force[k]){ meta.sha[k]=remote[k]; meta.base[k]=obj; continue; }
         if(meta.dirty[k]&&loc){
           var mg=merge(meta.base[k],loc,obj);
           meta.sha[k]=remote[k]; meta.base[k]=obj;
@@ -280,11 +289,11 @@ window.FITNESS_LOCAL=true;
       for(var m=0;m<dk.length;m++){
         var kk=dk[m]; if(!pushable(kk)){delete meta.dirty[kk];continue;}
         var seq=meta.dirty[kk], pp=kk.split('/'), doc=store[pp[0]][pp[1]];
-        if(!doc){delete meta.dirty[kk];continue;}
+        if(!doc){delete meta.dirty[kk];delete meta.force[kk];continue;}
         var body={message:'appka ('+DEVICE+'): '+kk,content:enc(JSON.stringify(doc,null,1)+'\n'),branch:REPO.branch};
         if(meta.sha[kk]) body.sha=meta.sha[kk];
         var r=await gh('PUT','/contents/'+kk+'.json',body);
-        if(r.status===200||r.status===201){meta.sha[kk]=r.json.content.sha; meta.base[kk]=cl(doc); if(meta.dirty[kk]===seq) delete meta.dirty[kk]; saveAll();}
+        if(r.status===200||r.status===201){meta.sha[kk]=r.json.content.sha; meta.base[kk]=cl(doc); if(meta.dirty[kk]===seq){delete meta.dirty[kk]; delete meta.force[kk];} saveAll();}
         else if(r.status===409||r.status===422){again=true;}
         else throw fail(r,'Odeslání '+kk);
       }
@@ -318,7 +327,7 @@ window.FITNESS_LOCAL=true;
     collection:function(c){return {onSnapshot:function(n){var f=function(){n(cs(c));};subs.push(f);setTimeout(f,0);return function(){};},doc:function(i){return db.doc(c+'/'+i);}};},
     doc:function(p){var a=p.split('/'),c=a[0],i=a[1];store[c]=store[c]||{};
       return {id:i,path:p,
-        set:function(d){store[c][i]=cl(d); if(pushable(p)){meta.dirty[p]=++meta.seq; soon();} saveAll();fire();return Promise.resolve();},
+        set:function(d,o){store[c][i]=cl(d); if(o&&o.push) meta.force[p]=true; if(pushable(p)){meta.dirty[p]=++meta.seq; soon();} saveAll();fire();return Promise.resolve();},
         get:function(){return Promise.resolve(ds(c,i));},
         delete:function(){delete store[c][i];saveAll();fire();return Promise.resolve();},
         onSnapshot:function(n){var f=function(){n(ds(c,i));};subs.push(f);setTimeout(f,0);return function(){};}};}
@@ -792,12 +801,24 @@ function layersGrid(w){
   var gn=listGroups('main').filter(function(g){return g.note;}).map(function(g){return '<div class="small muted"><b>'+esc(g.label)+':</b> '+esc(g.note)+'</div>';}).join('');
   return h+'<div class="stack" style="gap:4px;margin-top:10px">'+gn+notes+'</div></section>';
 }
-function microHtml(){
-  var m=S.lists&&S.lists.micro; if(!m||!m.items||!m.items.length) return '';
-  return '<section class="card"><div class="label" style="margin-bottom:4px">'+esc(m.label||'⚡ Mikrodávky')+'</div>'+(m.note?'<div class="small muted" style="margin-bottom:10px">'+esc(m.note)+'</div>':'')+
+var LISTDEF={prio:'⚡ Priority',micro:'🕐 Mikrodávky'};
+function vidHtml(it){var u=it&&it.video; if(!u||!/^https?:\/\//i.test(u)) return '';
+  return '<a class="vid" href="'+esc(u)+'" target="_blank" rel="noopener" title="Video" aria-label="Video: '+esc(it.name||'')+'">▶</a>';}
+function listOf(k){var m=S.lists&&S.lists[k]; return m&&m.items&&m.items.length?m:null;}
+function listCardHtml(k){
+  var m=listOf(k); if(!m) return '';
+  return '<section class="card"><div class="label" style="margin-bottom:4px">'+esc(m.label||LISTDEF[k])+'</div>'+(m.note?'<div class="small muted" style="margin-bottom:10px">'+esc(m.note)+'</div>':'')+
     '<div class="micro">'+m.items.map(function(it){
-      return '<div>'+(it.focus?'<span class="mf">'+esc(it.focus)+'</span> ':'')+'<b>'+esc(it.name)+'</b>'+(it.dose?' · '+esc(it.dose):'')+
+      return '<div>'+(it.focus?'<span class="mf">'+esc(it.focus)+'</span> ':'')+'<b>'+esc(it.name)+'</b>'+vidHtml(it)+(it.dose?' · '+esc(it.dose):'')+
         '<br><span class="muted">'+esc([it.when,it.why].filter(Boolean).join(' · '))+'</span></div>';}).join('')+'</div></section>';
+}
+function microHtml(){return listCardHtml('micro');}
+function prioMiniHtml(){ /* Dnes: kompaktně, rozbalí se na klik */
+  var m=listOf('prio'); if(!m) return '';
+  return '<details class="card prio-mini"'+(S.prioOpen?' open':'')+'><summary data-act="prio-t"><span class="label">'+esc(m.label||LISTDEF.prio)+'</span><span class="small muted">'+m.items.length+' · '+(S.prioOpen?'skrýt detail':'detail')+'</span></summary>'+
+    '<ul>'+m.items.map(function(it){return '<li><b>'+esc(it.name)+'</b>'+vidHtml(it)+(it.dose?' · <span class="muted">'+esc(it.dose)+'</span>':'')+
+      '<div class="pdx small muted">'+esc([it.when,it.why].filter(Boolean).join(' · '))+'</div></li>';}).join('')+'</ul>'+
+    (m.note?'<div class="small muted" style="margin-top:8px">'+esc(m.note)+'</div>':'')+'</details>';
 }
 function todayView(){
   var w=curWeek(), day=curDay(), h=weekBar()+dayTabs(w);
@@ -806,13 +827,13 @@ function todayView(){
   if(day.kind!=='workout'){
     var nx=(w.days||[]).filter(function(d){return d.kind==='workout'&&d.date>day.date;})[0];
     var ro=LAYERS.map(function(x){return layerRO(day,x[0],x[1]);}).join('');
-    return h+'<div class="stack">'+remindHtml(w)+'<div class="card dayhead"><h2>'+esc(title)+'</h2><div style="margin-top:6px">'+(ro||'<span class="muted">Volno</span>')+'</div></div>'+
+    return h+'<div class="stack">'+remindHtml(w)+prioMiniHtml()+'<div class="card dayhead"><h2>'+esc(title)+'</h2><div style="margin-top:6px">'+(ro||'<span class="muted">Volno</span>')+'</div></div>'+
       (nx?'<button type="button" class="btn" data-act="day" data-date="'+nx.date+'">Další workout: '+esc(dow(nx.date)+' '+dshort(nx.date)+' · '+(CHAR[nx.character]||''))+'</button>':'')+'</div>';
   }
   var log=getLog(day.date,false)||{blocks:{}}, blocks=day.blocks||[];
   var focus=blocks.filter(function(b){return b.type==='focus'&&b.text;})[0];
   var meta=[day.time,day.schema,day.intent?'intent '+day.intent:''].filter(Boolean).join(' · ');
-  h+='<div class="stack">'+remindHtml(w)+'<div class="dayhead stack" style="gap:8px"><div class="row"><h2>'+esc(title)+'</h2>'+
+  h+='<div class="stack">'+remindHtml(w)+prioMiniHtml()+'<div class="dayhead stack" style="gap:8px"><div class="row"><h2>'+esc(title)+'</h2>'+
      '<span class="pill '+esc(day.character||'plain')+'">'+esc(CHAR[day.character]||'Workout')+'</span></div>'+
      '<div class="muted">'+esc(meta)+(day.summary?' · '+md(day.summary):'')+'</div></div>';
   if(focus||w.focus) h+='<div class="focus">'+(focus?'<div><span class="label">Na co se zaměřit</span><div class="txt">'+md(focus.text)+'</div></div>':'')+
@@ -932,7 +953,7 @@ function weekView(){
     [['focus','Focus týdne'],['extra','Extra'],['affect','Co může ovlivnit trénink'],['notes','Z poznámek'],['reminder','Připomínka']].map(function(f){
       return w[f[0]]?'<dt>'+f[1]+'</dt><dd class="txt">'+md(w[f[0]])+'</dd>':'';}).join('')+'</dl></section>';
   h+='<div class="cols">'+(w.days||[]).filter(function(d){return d.kind==='workout';}).map(function(d){return dayCard(d,w);}).join('')+'</div>';
-  h+=layersGrid(w)+microHtml();
+  h+=layersGrid(w)+listCardHtml('prio')+listCardHtml('micro');
   if(w.paper) h+='<section class="card"><div class="label" style="margin-bottom:6px">Na papír (B5)</div><pre>'+esc(w.paper)+'</pre></section>';
   if(isLast) h+='<div><button type="button" class="btn ghost" data-act="newweek">Založit další týden z tohoto</button></div>';
   if(S.msg) h+='<div class="small muted">'+esc(S.msg)+'</div>';
@@ -1028,7 +1049,7 @@ function exportDays(){
   return out;
 }
 function exportView(){
-  if(MODE==='local') return '<div class="stack">'+syncCardHtml(false)+excelView()+
+  if(MODE==='local') return '<div class="stack">'+syncCardHtml(false)+balikCardHtml()+excelView()+
     '<details class="card"><summary>Ruční přenos (záloha, když synchronizace nejde)</summary><div style="margin-top:10px">'+localSyncView(false)+'</div></details></div>';
   return '<div class="stack">'+excelView()+cloudOfflineHtml()+'</div>';
 }
@@ -1102,8 +1123,68 @@ function localSyncView(empty){
     '<textarea id="b-logs" readonly style="font-size:11px;min-height:70px" '+(S.showBundle==='b-logs'?'':'hidden')+'>'+esc(lb)+'</textarea></section>';
   return h+'</div>';
 }
+/* ---------- 📦 balíček od Clauda (sobotní úloha → soubor balik-RRRR-Www.txt) ---------- */
+function wk(id){return 'W'+String(id).split('-W')[1];}
+function weekHasReps(id){var w=S.weeks[id]; if(!w) return false; return (w.days||[]).some(function(d){return hasReps(S.logs[d.date]);});}
+function balikCardHtml(){
+  var mt=S.meta&&S.meta.importedAt?'Naposledy načteno '+new Date(S.meta.importedAt).toLocaleString('cs-CZ',{day:'numeric',month:'numeric',hour:'2-digit',minute:'2-digit'})+(S.meta.weeks&&S.meta.weeks.length?' · '+S.meta.weeks.map(wk).join(', '):''):'Zatím nic načteno.';
+  var h='<section class="card stack" style="gap:10px"><div class="label">📦 Načíst balíček od Clauda</div>'+
+    '<div class="small">Soubor <code>balik-RRRR-Www.txt</code> ze složky Claude outputs/fitness-app (sobotní úloha): plán týdne, „minule“ z Excelu a ⚡/🕐. Po načtení se pošle do GitHubu a druhé zařízení ho dostane samo.</div>'+
+    '<div class="small muted">'+esc(mt)+'</div>'+
+    '<label class="fld" for="bk-file">Vybrat soubor<input type="file" id="bk-file" accept=".txt,.json,text/plain,application/json"></label>'+
+    '<label class="fld" for="bk-in">… nebo vlož text<textarea id="bk-in" placeholder="FITNESS-BALIK plan&#10;{ … }"></textarea></label>'+
+    '<div class="row"><button type="button" class="btn primary" data-act="bk-load">Načíst</button><span class="small">'+esc(S.bkMsg||'')+'</span></div>';
+  var pi=S.bkPending;
+  if(pi&&pi.conflicts.length) h+='<div class="warnbox"><div><b>'+esc(pi.conflicts.map(wk).join(', '))+' už '+(pi.conflicts.length===1?'má':'mají')+' zápisy</b> — plán '+(pi.conflicts.length===1?'tohoto týdne':'těchto týdnů')+' jsem zatím nepřepsal. Zápisy (reps, RPE) zůstanou i po přepsání, změní se jen plán.</div>'+
+    '<div class="row"><button type="button" class="btn danger" data-act="bk-force">Přepsat plán i tak</button><button type="button" class="btn" data-act="bk-skip">Nechat původní</button></div></div>';
+  return h+'</section>';
+}
+function readBalik(text){
+  var t=String(text||'').trim(); if(!t) return null;
+  var b=parseBundle(t); if(b&&b.kind==='plan') return b;
+  try{var j=JSON.parse(t.slice(t.indexOf('{'))); if(j&&j.start&&Array.isArray(j.days)){j.id=j.id||isoWeekId(j.start);return {weeks:[j],logs:[],ref:{}};}}catch(e){}
+  return null;
+}
+function importBalik(text){
+  var b=readBalik(text);
+  if(!b){S.bkMsg='Tohle není balíček (soubor má začínat „FITNESS-BALIK plan“).';S.bkPending=null;render();return;}
+  var ws=(b.weeks||[]).filter(function(w){return w&&w.id&&w.start&&Array.isArray(w.days);});
+  var conflicts=ws.filter(function(w){return S.weeks[w.id]&&weekHasReps(w.id);}).map(function(w){return w.id;});
+  var now=ws.filter(function(w){return conflicts.indexOf(w.id)<0;});
+  S.bkPending=conflicts.length?{weeks:ws.filter(function(w){return conflicts.indexOf(w.id)>=0;}),conflicts:conflicts}:null;
+  var ops=[], P={push:true};
+  now.forEach(function(w){var x=clone(w); x.updatedAt=Date.now(); ops.push(['weeks/'+x.id,x]);});
+  var ex=b.ref&&b.ref.excel, li=b.ref&&b.ref.lists;
+  if(ex) ops.push(['ref/excel',ex,P]);
+  if(li) ops.push(['ref/lists',li,P]);
+  var nl=0; (b.logs||[]).forEach(function(inc){var m=mergeLog(S.logs[inc.date],inc); if(m){ops.push(['logs/'+inc.date,m]);nl++;}});
+  var meta={importedAt:Date.now(),weeks:ws.map(function(w){return w.id;}),excelLastDate:ex&&ex.lastDate||null,createdAt:b.createdAt||null};
+  ops.push(['ref/meta',meta,P]);
+  S.bkMsg='Ukládám…'; render();
+  writeSeq(ops).then(function(){
+    S.meta=meta; if(ex) S.ref=clone(ex); if(li) S.lists=clone(li);
+    var parts=[];
+    if(now.length) parts.push('Načteno '+now.map(function(w){return wk(w.id);}).join(', '));
+    else if(conflicts.length) parts.push('Plán čeká na potvrzení');
+    if(ex&&ex.lastDate) parts.push('minule z Excelu do '+dshort(ex.lastDate));
+    if(li&&li.prio&&li.prio.items) parts.push('⚡ '+li.prio.items.length);
+    if(li&&li.micro&&li.micro.items) parts.push('🕐 '+li.micro.items.length);
+    if(nl) parts.push('zápisy '+nl);
+    S.bkMsg=parts.join(' · ')+'.';
+    var ta=$('#bk-in'); if(ta) ta.value=''; var fi=$('#bk-file'); if(fi) fi.value='';
+    if(now.length&&!S.weeks[S.weekId]) S.weekId=now[0].id;
+    if(window.__sync) window.__sync.now();
+    setTimeout(function(){if(!curWeek()){S.weekId=pickWeek();S.dayDate=S.weekId?pickDay(curWeek()):null;} render();},50);
+  }).catch(function(){S.bkMsg='Uložení se nepovedlo — zkus to znovu.';render();});
+}
+function forceBalik(){
+  var pi=S.bkPending; if(!pi) return; S.bkPending=null;
+  writeSeq(pi.weeks.map(function(w){var x=clone(w); x.updatedAt=Date.now(); return ['weeks/'+x.id,x];})).then(function(){
+    S.bkMsg='Přepsáno '+pi.conflicts.map(wk).join(', ')+' · zápisy zůstaly.'; if(window.__sync) window.__sync.now(); render();
+  }).catch(function(){S.bkPending=pi;S.bkMsg='Uložení se nepovedlo — zkus to znovu.';render();});
+}
 function writeSeq(ops){ /* [path, data] postupně, jeden zápis za druhým */
-  return ops.reduce(function(p,op){return p.then(function(){return S.db.doc(op[0]).set(op[1]);});},Promise.resolve());
+  return ops.reduce(function(p,op){return p.then(function(){return S.db.doc(op[0]).set(op[1],op[2]);});},Promise.resolve());
 }
 function importLogsCloud(text){
   var b=parseBundle(text);
@@ -1158,6 +1239,10 @@ document.addEventListener('click',function(ev){
   var t=ev.target.closest('[data-act]'); if(!t) return;
   var a=t.dataset.act, w=curWeek();
   if(a==='noop') return;
+  if(a==='prio-t'){ev.preventDefault();S.prioOpen=!S.prioOpen;render();return;}
+  if(a==='bk-load'){var tx=(($('#bk-in')||{}).value||'').trim(); if(!tx){S.bkMsg='Vyber soubor nebo vlož text.';render();return;} importBalik(tx);return;}
+  if(a==='bk-force'){forceBalik();return;}
+  if(a==='bk-skip'){var sk=S.bkPending; S.bkPending=null; S.bkMsg='Plán '+(sk?sk.conflicts.map(wk).join(', '):'')+' nechávám, jak byl.'; render(); return;}
   if(a==='tab'){S.tab=t.dataset.tab;S.pad=null;S.msg='';try{location.hash=S.tab;}catch(e){} render();window.scrollTo(0,0);return;}
   if(a==='week'){var ids=weekIds(),i=ids.indexOf(S.weekId)+Number(t.dataset.d); if(ids[i]){S.weekId=ids[i];S.dayDate=pickDay(curWeek());S.pad=null;S.edit=null;render();} return;}
   if(a==='day'||a==='open'){S.dayDate=t.dataset.date;S.pad=null;S.tab='dnes';render(); if(a==='open') window.scrollTo(0,0); return;}
@@ -1211,6 +1296,9 @@ document.addEventListener('change',function(ev){
   var t=ev.target;
   if(t.dataset.layer&&t.tagName==='SELECT'){setLayer(S.weekId,t.dataset.date,t.dataset.layer,'pick',t.value);render();return;} if(t.dataset.path&&S.edit&&t.tagName==='SELECT'){setPath(S.edit,t.dataset.path,t.value);}
   if(t.dataset.act==='xhead'){S.xhead=t.checked;render();}
+  if(t.id==='bk-file'&&t.files&&t.files[0]){var f=t.files[0], rd=new FileReader();
+    rd.onload=function(){importBalik(String(rd.result||''));}; rd.onerror=function(){S.bkMsg='Soubor nejde přečíst.';render();};
+    S.bkMsg='Čtu '+f.name+'…'; rd.readAsText(f,'utf-8');}
 });
 document.addEventListener('focusout',function(){setTimeout(function(){if(S.pending&&!typing()) render();},50);});
 window.addEventListener('hashchange',function(){var h=location.hash.replace('#','');if(['dnes','tyden','export'].indexOf(h)>=0&&h!==S.tab){S.tab=h;S.pad=null;render();}});
